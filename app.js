@@ -218,6 +218,25 @@
     const diffUsd = sig.strike_diff_usd;
     const edgeMaker = Number(sig.maker_edge_c || 0);
     const edgeTaker = Number(sig.taker_edge_c || 0);
+    const netEdge = sig.net_edge_cents;
+    const leanAsk = sig.lean_ask_c;
+    const isWait = grade === "WAIT" || dir === "WAIT";
+    const waitReason = sig.wait_reason || (sig.feed_mismatch ? "BRTI feed stale" : "No qualifying edge");
+    const waitPillHtml = isWait ? `
+        <div class="wait-note">
+          <span class="wait-pill">⏸ WAIT</span>
+          <span class="wait-reason">${esc(waitReason)}</span>
+          ${leanAsk != null ? `<span class="wait-meta">${esc(sig.lean || "")} ask ${fmtC(leanAsk)} · net edge ${netEdge != null ? (netEdge >= 0 ? "+" : "") + Number(netEdge).toFixed(1) + "¢" : "—"} after fee</span>` : ""}
+        </div>` : (grade === "C" ? `
+        <div class="wait-note watch">
+          <span class="wait-pill watch">👁 WATCH</span>
+          <span class="wait-reason">Grade C: small edge only, not paper-traded</span>
+          ${netEdge != null ? `<span class="wait-meta">net edge +${Number(netEdge).toFixed(1)}¢ after fee</span>` : ""}
+        </div>` : (netEdge != null ? `
+        <div class="wait-note go">
+          <span class="wait-pill go">✓ Grade ${esc(grade)} edge</span>
+          <span class="wait-reason">${esc(sig.lean || dir)} @ ${fmtC(leanAsk)} ask · net edge +${Number(netEdge).toFixed(1)}¢ after fee</span>
+        </div>` : ""));
 
     // 1. Hero Card
     const heroHtml = `
@@ -240,6 +259,8 @@
         <div class="gauge-track">
           <div class="gauge-fill ${dirCls}" style="width:${Math.min(100, Math.max(4, conf))}%"></div>
         </div>
+
+        ${waitPillHtml}
 
         <div class="timer-row">
           <span>Window closes in</span>
@@ -412,8 +433,74 @@
       </section>
     `;
 
+    // 5. 15m Paper Trade Log & Proof
+    const pt = d.paper_trades || null;
+    let paperHtml = "";
+    if (pt && pt.summary) {
+      const sm = pt.summary;
+      const bg = pt.by_grade || {};
+      const target = Number(sm.proof_target || 20);
+      const settledN = Number(sm.settled_trades ?? ((sm.wins || 0) + (sm.losses || 0)));
+      const pnl = Number(sm.realized_pnl || 0);
+      const pct = Math.min(100, Math.round(100 * settledN / target));
+      const proofTxt = sm.proof_ready ? "PROOF PASSED" : `${settledN} / ${target} settled paper trades`;
+      const gRow = (g) => {
+        const x = bg[g] || {};
+        const gp = Number(x.realized_pnl || 0);
+        return `<div class="metric"><div class="lbl">Grade ${g}</div><div class="val">${x.wins || 0}W–${x.losses || 0}L</div><div class="sub">${x.trades || 0} trades · ${x.win_rate_pct != null ? x.win_rate_pct + "%" : "—"} · <span class="${gp >= 0 ? "up-txt" : "dn-txt"}">${signedUsd(gp, 2)}</span></div></div>`;
+      };
+      const rows = (pt.recent || []).map((t) => {
+        const st = t.status || "OPEN";
+        const stCls = st === "WIN" ? "WIN" : st === "LOSS" ? "LOSS" : "NEUTRAL";
+        const tp = t.net_pnl;
+        const when = t.window_close_et ? String(t.window_close_et).replace(/^\w+ \d+ /, "").replace(" ET", "") : esc(t.ticker || "");
+        const dcls = t.direction === "UP" ? "UP" : "DOWN";
+        return `<div class="pt-row">
+          <span class="mono">${esc(when)}</span>
+          <span class="tag ${dcls}">${t.direction === "UP" ? "▲ UP" : "▼ DN"}</span>
+          <span class="grade-tag ${esc(t.grade || "")}">${esc(t.grade || "")}</span>
+          <span>${t.entry_ask_c != null ? Number(t.entry_ask_c).toFixed(0) + "¢" : "—"}</span>
+          <span class="${(t.net_edge_cents || 0) >= 0 ? "up-txt" : "dn-txt"}">${t.net_edge_cents != null ? (t.net_edge_cents >= 0 ? "+" : "") + Number(t.net_edge_cents).toFixed(1) : "—"}</span>
+          <span class="tag ${stCls}">${esc(st)}</span>
+          <span class="${tp == null ? "" : tp >= 0 ? "up-txt" : "dn-txt"}" style="font-weight:700;text-align:right">${tp == null ? "—" : signedUsd(tp, 2)}</span>
+        </div>`;
+      }).join("");
+      paperHtml = `
+      <section class="card paper-card">
+        <div class="card-head">
+          <span class="card-title">15m Paper Trade Log &amp; Proof</span>
+          <span class="sub-pill">SIMULATED · $${Number(sm.stake_usd || 3).toFixed(0)}/trade</span>
+        </div>
+        <div class="proof-row">
+          <div>
+            <div class="proof-big ${sm.proof_ready ? "up-txt" : ""}">${esc(proofTxt)}</div>
+            <div class="sub" style="color:var(--muted);font-size:12px">Real cash stays off until 20 settled paper trades are net profitable.</div>
+          </div>
+          <div class="proof-pnl ${pnl >= 0 ? "up-txt" : "dn-txt"}">${signedUsd(pnl, 2)}<div class="sub" style="color:var(--muted);font-size:11px;font-weight:500">realized net P&amp;L</div></div>
+        </div>
+        <div class="gauge-track"><div class="gauge-fill ${sm.proof_ready ? "up" : "wait"}" style="width:${Math.max(2, pct)}%"></div></div>
+        <div class="perp-stats" style="margin-top:10px">
+          <div class="metric"><div class="lbl">Record</div><div class="val">${sm.wins || 0}W–${sm.losses || 0}L</div><div class="sub">Win rate ${sm.win_rate_pct != null ? sm.win_rate_pct + "%" : "—"} · ${sm.open_trades || 0} open</div></div>
+          <div class="metric"><div class="lbl">ROI</div><div class="val ${pnl >= 0 ? "up-txt" : "dn-txt"}">${sm.roi_pct != null ? sm.roi_pct + "%" : "—"}</div><div class="sub">Risked ${usd(sm.total_risked || 0, 2)}</div></div>
+          <div class="metric"><div class="lbl">Filtered out</div><div class="val">${sm.skipped_windows || 0}</div><div class="sub">settled windows skipped</div></div>
+        </div>
+        <div class="grade-split">${gRow("A")}${gRow("B")}</div>
+        ${rows ? `
+        <div class="pt-scroll">
+          <div class="pt-row pt-head"><span>Close</span><span>Side</span><span>Grd</span><span>Entry</span><span>Edge¢</span><span>Result</span><span style="text-align:right">Net P&amp;L</span></div>
+          ${rows}
+        </div>` : '<div style="font-size:13px;color:var(--muted);margin-top:10px">No paper trades yet. A simulated $3 trade opens only when a window grades A or B on real edge after fees.</div>'}
+      </section>`;
+    } else {
+      paperHtml = `
+      <section class="card paper-card">
+        <div class="card-head"><span class="card-title">15m Paper Trade Log &amp; Proof</span><span class="sub-pill">SIMULATED</span></div>
+        <div style="font-size:13px;color:var(--muted)">Waiting for the engine to publish the paper trade log.</div>
+      </section>`;
+    }
+
     const errBanner = S.err ? `<div class="err-box">${esc(S.err)}</div>` : "";
-    root.innerHTML = errBanner + heroHtml + newsHtml + perpsHtml + accHtml;
+    root.innerHTML = errBanner + heroHtml + paperHtml + newsHtml + perpsHtml + accHtml;
   }
 
   // ---------- Settings / Upstash Auth Drawer ----------
