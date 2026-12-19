@@ -1,10 +1,10 @@
 {
-  "name": "Desk",
-  "short_name": "Desk",
+  "name": "Kalshi BTC Desk",
+  "short_name": "BTC Desk",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#090b10",
+  "theme_color": "#090b10",
   "icons": [
     {
       "src": "icons/apple-touch-icon.png",
