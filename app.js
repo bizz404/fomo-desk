@@ -46,6 +46,12 @@
   }
 
   const S = { data: null, err: null, lastOk: 0, loading: true };
+  // v19: asset switcher (BTC default). BTC keeps reading the exact existing BTC keys.
+  const ASSETS = [["btc", "BTC"], ["sol", "SOL"], ["gold", "Gold"], ["silver", "Silver"]];
+  let ASSET = "btc";
+  try { const a = localStorage.getItem("kalshi_asset_tab"); if (ASSETS.some((x) => x[0] === a)) ASSET = a; } catch (e) {}
+  S.multi = {};
+  S.multiErr = {};
 
   // ---------- Helpers ----------
   const $ = (s, r) => (r || document).querySelector(s);
@@ -152,6 +158,7 @@
       }
       if (!d) throw new Error("Waiting for first engine snapshot...");
       S.data = d;
+      if (ASSET !== "btc") await fetchAsset(ASSET, dataPath, base, token);
       S.err = null;
       S.lastOk = Date.now();
     } catch (e) {
@@ -160,6 +167,38 @@
     S.loading = false;
     render();
   }
+
+  async function fetchAsset(asset, dataPath, base, token) {
+    try {
+      let d = null;
+      if (dataPath) d = await upstashGet(base, token, "desk:" + dataPath + ":kalshi_" + asset);
+      if (!d) d = await upstashGet(base, token, "kalshi:" + asset + ":state");
+      if (d) { S.multi[asset] = d; S.multiErr[asset] = null; }
+      else S.multiErr[asset] = "Waiting for the " + asset.toUpperCase() + " runner's first snapshot...";
+    } catch (e) {
+      S.multiErr[asset] = String(e.message || e);
+    }
+  }
+
+  function switcherHtml() {
+    return '<div class="asset-switch" role="tablist" aria-label="Asset">' + ASSETS.map(([id, label]) =>
+      `<button type="button" role="tab" class="asset-pill${ASSET === id ? " active" : ""}" data-asset="${id}" aria-selected="${ASSET === id}">${label}</button>`
+    ).join("") + "</div>";
+  }
+
+  document.addEventListener("click", (e) => {
+    const b = e.target && e.target.closest ? e.target.closest(".asset-pill") : null;
+    if (!b) return;
+    const a = b.getAttribute("data-asset");
+    if (!ASSETS.some((x) => x[0] === a) || a === ASSET) return;
+    ASSET = a;
+    try { localStorage.setItem("kalshi_asset_tab", a); } catch (err) {}
+    render();
+    if (a !== "btc" && !DEMO) {
+      const { dataPath, base, token } = getCreds();
+      if (base && token) fetchAsset(a, dataPath, base, token).then(render);
+    }
+  });
 
   // ---------- Normalize Perps state defensively ----------
   function normPerps(p) {
@@ -188,8 +227,10 @@
     dot.className = "dot " + (age < 45 ? "live" : age < 120 ? "stale" : "err");
 
     const cd = $("#countdown");
-    if (cd && S.data.kalshi && S.data.kalshi.close_ts) {
-      cd.textContent = fmtCountdown(S.data.kalshi.close_ts);
+    let src = S.data;
+    if (ASSET !== "btc") src = S.multi[ASSET] || null;
+    if (cd && src && src.kalshi && src.kalshi.close_ts) {
+      cd.textContent = fmtCountdown(src.kalshi.close_ts);
     }
   }
 
@@ -197,6 +238,7 @@
     updateFreshness();
     const root = $("#app");
     if (!S.data) {
+      if (ASSET !== "btc") { root.innerHTML = switcherHtml() + renderAsset(ASSET); return; }
       root.innerHTML = S.err
         ? '<div class="err-box">' + esc(S.err) + '</div>'
         : '<div class="card"><div class="card-title">Connecting…</div><p style="color:var(--muted);font-size:13px;margin:8px 0 0">Pulling live Kalshi 15-min BTC &amp; Perps feed.</p></div>';
@@ -500,7 +542,136 @@
     }
 
     const errBanner = S.err ? `<div class="err-box">${esc(S.err)}</div>` : "";
-    root.innerHTML = errBanner + heroHtml + paperHtml + newsHtml + perpsHtml + accHtml;
+    if (ASSET !== "btc") {
+      root.innerHTML = switcherHtml() + renderAsset(ASSET);
+      return;
+    }
+    root.innerHTML = switcherHtml() + errBanner + heroHtml + paperHtml + newsHtml + perpsHtml + accHtml;
+  }
+
+  function px(v, dec) {
+    if (v == null || isNaN(v)) return "—";
+    return "$" + Number(v).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  }
+  function spx(v, dec) {
+    if (v == null || isNaN(v)) return "—";
+    return (v >= 0 ? "+$" : "-$") + Math.abs(Number(v)).toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  }
+
+  function renderAsset(asset) {
+    const label = (ASSETS.find((x) => x[0] === asset) || [asset, asset])[1];
+    const d = S.multi[asset];
+    const err = S.multiErr[asset];
+    const errBanner = err ? `<div class="err-box">${esc(err)}</div>` : "";
+    if (!d) {
+      return errBanner + `<section class="card"><div class="card-head"><span class="card-title">15-Min ${esc(label)} Confidence</span></div><p style="color:var(--muted);font-size:13px;margin:8px 0 0">Loading ${esc(label)} paper feed…</p></section>`;
+    }
+    const dec = asset === "sol" ? 4 : asset === "silver" ? 3 : 2;
+    const pt = d.paper_trades || null;
+    let paperHtml = "";
+    if (pt && pt.summary) {
+      const sm = pt.summary;
+      const bg = pt.by_grade || {};
+      const pnl = Number(sm.realized_pnl || 0);
+      const gRow = (g) => {
+        const x = bg[g] || {};
+        const gp = Number(x.realized_pnl || 0);
+        return `<div class="metric"><div class="lbl">Grade ${g}</div><div class="val">${x.wins || 0}W–${x.losses || 0}L</div><div class="sub">${x.trades || 0} trades · ${x.win_rate_pct != null ? x.win_rate_pct + "%" : "—"} · <span class="${gp >= 0 ? "up-txt" : "dn-txt"}">${signedUsd(gp, 2)}</span></div></div>`;
+      };
+      const rows = (pt.recent || []).map((t) => {
+        const st = t.status || "OPEN";
+        const stCls = st === "WIN" ? "WIN" : st === "LOSS" ? "LOSS" : "NEUTRAL";
+        const close = String(t.window_close_et || "").replace(/^\w+ \d+ /, "");
+        return `<div class="pt-row"><span>${esc(close)}</span><span class="tag ${esc(t.direction || "")}">${esc(t.direction || "")}</span><span>${esc(t.grade || "")}</span><span>${fmtC(t.entry_ask_c)}</span><span>${t.net_edge_cents != null ? Number(t.net_edge_cents).toFixed(1) : "—"}</span><span class="tag ${stCls}">${esc(st)}</span><span style="text-align:right" class="${(t.net_pnl || 0) >= 0 ? "up-txt" : "dn-txt"}">${t.net_pnl != null ? signedUsd(t.net_pnl, 2) : "—"}</span></div>`;
+      }).join("");
+      paperHtml = `
+      <section class="card paper-card">
+        <div class="card-head"><span class="card-title">15m ${esc(label)} Paper Trade Log</span><span class="sub-pill">SIMULATED $3</span></div>
+        <div class="proof-row">
+          <div><div class="proof-big">${sm.wins || 0}W–${sm.losses || 0}L</div><div class="sub" style="color:var(--muted);font-size:12px">${sm.settled_trades || 0} settled · ${sm.open_trades || 0} open · win rate ${sm.win_rate_pct != null ? sm.win_rate_pct + "%" : "—"}</div></div>
+          <div class="proof-pnl ${pnl >= 0 ? "up-txt" : "dn-txt"}">${signedUsd(pnl, 2)}<div class="sub" style="color:var(--muted);font-size:12px;font-weight:500">realized paper P&amp;L</div></div>
+        </div>
+        <div class="grade-split">${gRow("A")}${gRow("B")}</div>
+        ${rows ? `<div class="pt-scroll"><div class="pt-row pt-head"><span>Close</span><span>Side</span><span>Grd</span><span>Entry</span><span>Edge¢</span><span>Result</span><span style="text-align:right">Net P&amp;L</span></div>${rows}</div>`
+          : '<div style="font-size:13px;color:var(--muted);margin-top:10px">No paper trades yet. A simulated $3 trade opens only when a window grades A or B on real edge after fees, inside 2–10 minutes left.</div>'}
+      </section>`;
+    }
+    const cp = d.checkpoint_progress || {};
+    const progHtml = `<section class="card"><div class="card-head"><span class="card-title">${esc(label)} Checkpoint Test</span><span class="sub-pill">${cp.primary_windows || 0} / ${cp.target || 300} primary</span></div>
+        <div style="font-size:13px;color:var(--muted)">Paper research only. ${cp.checkpoints_logged || 0} checkpoints logged · ${cp.windows_settled || 0} windows settled. Separate from the BTC test.</div></section>`;
+    const age = d.ts ? Math.max(0, Math.floor(Date.now() / 1000 - d.ts)) : null;
+    const foot = `<div style="text-align:center;color:var(--muted);font-size:11px;margin:4px 0 12px">${esc(label)} feed updated ${age != null ? age + "s ago" : "—"} · ${esc(d.updated_et || "")} · PAPER ONLY</div>`;
+
+    if (d.standby || d.status === "standby") {
+      const ls = d.last_settled_market || {};
+      const idx = d.index || {};
+      return errBanner + `
+      <section class="card standby-card">
+        <div class="card-head"><span class="card-title">15-Min ${esc(label)} Confidence</span><span class="sub-pill">${esc(d.series || "")}</span></div>
+        <div class="standby-banner"><span class="standby-ico">⏸</span><div><div class="standby-title">Markets closed — standby</div>
+          <div class="standby-sub">No open ${esc(d.series || label)} 15-minute window right now. Logging resumes automatically when one opens.</div></div></div>
+        <div class="metrics-grid">
+          <div class="metric"><div class="lbl">Last settled window</div><div class="val">${ls.expiration_value != null ? px(ls.expiration_value, dec) : "—"}</div><div class="sub">${esc(ls.close_et || "")}${ls.result ? " · " + (ls.result === "yes" ? "UP" : "DOWN") : ""}</div></div>
+          <div class="metric"><div class="lbl">Index feed</div><div class="val">${idx.price != null ? px(idx.price, dec) : "—"}</div><div class="sub">${idx.ok ? "live" : "paused while market closed"}</div></div>
+        </div>
+      </section>` + paperHtml + progHtml + foot;
+    }
+
+    const k = d.kalshi || {};
+    const sig = d.signal || {};
+    const mtf = d.mtf || [];
+    const dir = sig.direction || "WAIT";
+    const dirCls = dir === "UP" ? "up" : dir === "DOWN" ? "dn" : "wait";
+    const conf = Number(sig.confidence_pct || 0);
+    const grade = sig.grade || "WAIT";
+    const diff = sig.strike_diff_usd;
+    const edgeMaker = Number(sig.maker_edge_c || 0);
+    const edgeTaker = Number(sig.taker_edge_c || 0);
+    const netEdge = sig.net_edge_cents;
+    const leanAsk = sig.lean_ask_c;
+    const isWait = grade === "WAIT" || dir === "WAIT";
+    const waitReason = sig.wait_reason || "No qualifying edge";
+    const waitPillHtml = isWait ? `
+        <div class="wait-note"><span class="wait-pill">⏸ WAIT</span><span class="wait-reason">${esc(waitReason)}</span>
+          ${leanAsk != null ? `<span class="wait-meta">${esc(sig.lean || "")} ask ${fmtC(leanAsk)} · net edge ${netEdge != null ? (netEdge >= 0 ? "+" : "") + Number(netEdge).toFixed(1) + "¢" : "—"} after fee</span>` : ""}
+        </div>` : (grade === "C" ? `
+        <div class="wait-note watch"><span class="wait-pill watch">👁 WATCH</span><span class="wait-reason">Grade C: small edge only, not paper-traded</span>
+          ${netEdge != null ? `<span class="wait-meta">net edge +${Number(netEdge).toFixed(1)}¢ after fee</span>` : ""}
+        </div>` : (netEdge != null ? `
+        <div class="wait-note go"><span class="wait-pill go">✓ Grade ${esc(grade)} edge</span><span class="wait-reason">${esc(sig.lean || dir)} @ ${fmtC(leanAsk)} ask · net edge +${Number(netEdge).toFixed(1)}¢ after fee</span></div>` : ""));
+    const feedNote = sig.feed_mismatch ? `<div class="wait-note"><span class="wait-pill">⚠ FEED</span><span class="wait-reason">Index feed stale — using a proxy price, no paper trades</span></div>` : "";
+    const heroHtml = `
+      <section class="card">
+        <div class="card-head"><span class="card-title">15-Min ${esc(label)} Confidence</span><span class="sub-pill">${esc(k.ticker || d.series || "")}</span></div>
+        <div class="hero-top">
+          <div class="dir-wrap"><div class="dir-badge ${dirCls}">${dir === "UP" ? "▲ UP" : dir === "DOWN" ? "▼ DOWN" : "● WAIT"}</div></div>
+          <div class="conf-right"><div class="conf-num">${conf}%</div><div class="grade-tag ${esc(grade)}">Grade ${esc(grade)}</div></div>
+        </div>
+        <div class="gauge-track"><div class="gauge-fill ${dirCls}" style="width:${Math.min(100, Math.max(4, conf))}%"></div></div>
+        ${waitPillHtml}${feedNote}
+        <div class="timer-row"><span>Window closes in</span><span class="countdown" id="countdown">${fmtCountdown(k.close_ts)}</span></div>
+        <div class="metrics-grid">
+          <div class="metric"><div class="lbl">${esc(label)} Spot vs Strike</div><div class="val">${px(d.spot && d.spot.price, dec)}</div>
+            <div class="sub">Strike ${px(k.strike, dec)} (<span class="${diff >= 0 ? "up-txt" : "dn-txt"}">${spx(diff, dec)}</span>)</div></div>
+          <div class="metric"><div class="lbl">Kalshi Odds (UP / DN)</div><div class="val">${fmtC(k.yes_mid_c)} / ${fmtC(k.no_mid_c)}</div>
+            <div class="sub">Bid/Ask ${fmtC(k.yes_bid_c)}–${fmtC(k.yes_ask_c)}</div></div>
+          <div class="metric"><div class="lbl">Model vs Market (UP)</div><div class="val">${sig.model_up_prob != null ? sig.model_up_prob + "%" : "—"} <span style="color:var(--muted);font-weight:500">vs</span> ${sig.market_up_prob != null ? sig.market_up_prob + "%" : "—"}</div>
+            <div class="sub">Base strike prob: ${sig.base_up_prob != null ? sig.base_up_prob + "%" : "—"}</div></div>
+          <div class="metric"><div class="lbl">Est. Edge (Maker / Taker)</div><div class="val"><span class="${edgeMaker >= 0 ? "up-txt" : "dn-txt"}">${edgeMaker >= 0 ? "+" : ""}${edgeMaker.toFixed(1)}¢</span> / <span class="${edgeTaker >= 0 ? "up-txt" : "dn-txt"}">${edgeTaker >= 0 ? "+" : ""}${edgeTaker.toFixed(1)}¢</span></div>
+            <div class="sub">Maker beats Kalshi taker fee</div></div>
+        </div>
+        <div class="mtf-label"><span>Multi-Timeframe Trend</span><span>${esc(sig.mtf_summary || "")}</span></div>
+        <div class="mtf-row">${mtf.map((t) => {
+          const c = t.dir === "UP" ? "up" : t.dir === "DOWN" ? "dn" : "flat";
+          const arrow = t.dir === "UP" ? "▲ UP" : t.dir === "DOWN" ? "▼ DN" : "— FLAT";
+          return `<div class="mtf-pill ${c}"><div class="tf">${esc(t.tf)}</div><div class="d">${arrow}</div></div>`;
+        }).join("")}</div>
+        <div class="factors-wrap">${(sig.factors || []).map((f) => {
+          const c = f.bias === "UP" ? "up" : f.bias === "DOWN" ? "dn" : "";
+          return `<span class="factor-pill ${c}"><span class="fn">${esc(f.name)}</span><span class="fv">${esc(f.val)}</span></span>`;
+        }).join("")}</div>
+      </section>`;
+    return errBanner + heroHtml + paperHtml + progHtml + foot;
   }
 
   // ---------- Settings / Upstash Auth Drawer ----------

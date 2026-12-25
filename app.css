@@ -267,3 +267,12 @@ body {
 }
 .pt-row .tag, .pt-row .grade-tag { padding: 1px 5px; font-size: 10.5px; text-align: center; }
 .pt-head { position: sticky; top: 0; background: var(--card); color: var(--muted); font-size: 10px; text-transform: uppercase; z-index: 1; }
+
+/* Asset switcher (v19) */
+.asset-switch { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 0 0 12px; padding: 4px; border-radius: 14px; background: var(--card, #121622); border: 1px solid rgba(255,255,255,0.06); }
+.asset-pill { appearance: none; border: 0; border-radius: 10px; padding: 9px 4px; font: inherit; font-size: 14px; font-weight: 700; color: var(--muted, #8b93a7); background: transparent; cursor: pointer; transition: background .18s ease, color .18s ease; -webkit-tap-highlight-color: transparent; }
+.asset-pill.active { background: #f7931a; color: #1a0f00; }
+.standby-banner { display: flex; gap: 10px; align-items: flex-start; margin-top: 10px; padding: 12px; border-radius: 12px; background: rgba(255, 196, 0, 0.10); border: 1px solid rgba(255, 196, 0, 0.35); }
+.standby-ico { font-size: 18px; }
+.standby-title { font-weight: 800; font-size: 15px; }
+.standby-sub { color: var(--muted, #8b93a7); font-size: 12.5px; margin-top: 3px; }

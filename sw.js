@@ -1,6 +1,6 @@
 /* Service worker: caches static app shell only. Never caches Upstash API responses. */
-const SHELL = "kalshi-btc-v18";
-const FILES = ["./", "index.html", "app.css?v=18", "app.js?v=18", "manifest.json", "icons/apple-touch-icon.png"];
+const SHELL = "kalshi-btc-v19";
+const FILES = ["./", "index.html", "app.css?v=19", "app.js?v=19", "manifest.json", "icons/apple-touch-icon.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)));
   self.skipWaiting();
